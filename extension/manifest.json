@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "ProseKit",
+  "version": "1.0.1",
+  "description": "Humanize AI text on any webpage. Select text, right-click, and transform it into natural human-like writing.",
+  "permissions": ["activeTab", "contextMenus", "storage", "scripting"],
+  "host_permissions": [
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ],
+  "optional_host_permissions": ["https://*/*", "http://*/*"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_popup": "popup.html", "default_title": "ProseKit" },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

@@ -1,0 +1,77 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { detectWithGPTZero } from '@/lib/gptzero';
+import { detectWithRudra, isRudraDetectorConfigured } from '@/lib/server/rudra-free';
+import { checkRateLimit, getClientIp } from '@/lib/rate-limit';
+import { detectAI } from '@/lib/detector';
+import { detectSchema, logRequestError, parseJsonBody, validationError } from '@/lib/validation';
+
+// RoBERTa detection is fast (~70ms typical) but allow margin for cold starts.
+export const maxDuration = 30;
+
+export async function POST(request: NextRequest) {
+  const parsedRequest = await parseJsonBody(request, detectSchema);
+  if (!parsedRequest.ok) {
+    logRequestError(parsedRequest.requestId, parsedRequest.code, parsedRequest.message);
+    return NextResponse.json(validationError(parsedRequest.code, parsedRequest.message, parsedRequest.requestId), { status: parsedRequest.status });
+  }
+  const requestId = parsedRequest.requestId;
+  try {
+    // Rate limiting
+    const ip = getClientIp(request.headers);
+    const rateLimit = checkRateLimit(ip);
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        validationError('rate_limited', 'Rate limit exceeded. Please try again later.', requestId),
+        { status: 429 },
+      );
+    }
+    const { text } = parsedRequest.data;
+
+    // Prefer the maintainer's hosted detector (free, no key needed from the
+    // user). Open RoBERTa detectors saturate ~0.99 on ANY polished text —
+    // they flag good casual rewrites at 0.6-0.9 while ZeroGPT scores the
+    // same text 0% — so their raw probability is misleading as a headline.
+    // The panel therefore reports the structural analysis (12-metric:
+    // burstiness, AI-phrase density, sentence variety — the same family of
+    // signals commercial detectors use), with the RoBERTa ensemble kept as
+    // a secondary reference value.
+    if (isRudraDetectorConfigured()) {
+      try {
+        const r = await detectWithRudra(text);
+        const structuralHuman = detectAI(text).score; // 0-100
+        // Panel verdict = structural analysis only. Open RoBERTa models
+        // cannot separate polished/casual rewrites from raw AI (they score
+        // BOTH ~0.9+ on long text — including genuinely human casual
+        // writing), so any ensemble-based rule misfires. Their value is kept
+        // as a reference number only; the true external check is the
+        // one-click ZeroGPT/GPTZero links in the UI.
+        const calibrated = 1 - structuralHuman / 100;
+        const label = calibrated >= 0.5 ? 'ai' : 'human';
+        return NextResponse.json({
+          success: true,
+          data: {
+            score: calibrated,
+            aiProbability: calibrated,
+            humanProbability: 1 - calibrated,
+            verdict: label === 'ai' ? 'generated' : 'human',
+            label,
+            sentences: [],
+            source: 'rudra' as const,
+            model: 'structural-12metric',
+            ensembleReference: Math.round(r.aiProbability * 100) / 100,
+            elapsedMs: r.elapsedMs,
+          },
+        });
+      } catch {
+        // Fall through to GPTZero/local on upstream errors.
+      }
+    }
+
+    const result = await detectWithGPTZero(text);
+    return NextResponse.json({ success: true, data: result });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Internal error';
+    logRequestError(requestId, 'internal', message);
+    return NextResponse.json(validationError('internal', process.env.NODE_ENV === 'development' ? message : 'Internal error', requestId), { status: 500 });
+  }
+}

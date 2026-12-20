@@ -1,0 +1,121 @@
+{
+  "name": "prosekit",
+  "version": "2.4.2",
+  "private": true,
+  "files": [
+    "dist",
+    "data/models/corpus-style-model.json",
+    "public/corpus-style-model.json",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "prosekit": "dist/bin/cli.js"
+  },
+  "scripts": {
+    "cli": "tsx bin/cli.ts",
+    "cli:build": "tsc --project tsconfig.cli.json",
+    "cli:smoke": "npm run cli -- --help && npm run cli -- detect --text \"Furthermore, it is important to note that this solution demonstrates the potential to optimize workflows.\"",
+    "test:cli": "npm run cli:build && node scripts/tests/cli.test.mjs",
+    "prepack": "npm run cli:build",
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint .",
+    "papers:ingest": "node scripts/papers/ingest-open-access.mjs",
+    "papers:version": "node scripts/papers/version-dataset.mjs",
+    "papers:analyze": "node scripts/papers/analyze-fulltext.mjs",
+    "papers:benchmark": "node scripts/papers/build-benchmark.mjs",
+    "model:train": "node scripts/model/train-framework.mjs",
+    "model:eval": "node scripts/model/evaluate-framework.mjs",
+    "test:integration": "node scripts/tests/integration-smoke.mjs",
+    "test:pr2-integrity": "node scripts/tests/pr2-integrity-schema-check.mjs",
+    "pipeline:complete": "node scripts/tests/complete-e2e.mjs",
+    "pipeline:q1-batch": "node scripts/papers/batch-download-and-train.mjs",
+    "papers:download-few": "node scripts/papers/download-few-open-source.mjs",
+    "test:download-few": "node scripts/tests/download-few-smoke.mjs",
+    "pipeline:q1-ready": "node scripts/papers/complete-ready-pipeline.mjs",
+    "pipeline:q1-ready:skip-install": "node scripts/papers/complete-ready-pipeline.mjs --skip-install",
+    "test:roadmap": "tsx scripts/tests/roadmap-features.mjs",
+    "test:inversion": "tsx scripts/tests/academic-inversion.test.mjs",
+    "screenshot": "node scripts/capture-screenshot.mjs",
+    "test:v1-forwarding": "node scripts/tests/v1-forwarding.test.mjs",
+    "test:security": "tsx scripts/tests/security-hardening.mjs",
+    "test:unit": "vitest run",
+    "test": "npm run test:unit && npm run test:roadmap && npm run test:v1-forwarding && npm run test:security && npm run test:inversion && npm run test:cli"
+  },
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "jspdf": "^4.2.1",
+    "jszip": "^3.10.2",
+    "lucide-react": "^1.91.0",
+    "mammoth": "^1.13.1",
+    "next": "16.5.1",
+    "pdfjs-dist": "^6.5.438",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "recharts": "^3.11.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitest/coverage-v8": "^5.1.1",
+    "autoprefixer": "^10.7.1",
+    "eslint": "^9.0.0",
+    "eslint-config-next": "^16.5.1",
+    "postcss": "^8.5.25",
+    "tailwindcss": "^4.3.5",
+    "tsx": "^4.23.16",
+    "typescript": "^6.0.2",
+    "vitest": "^5.1.1"
+  },
+  "description": "Free open-source AI text humanizer with style-aware rewriting",
+  "license": "MIT",
+  "author": "Mujtabawebdev (https://github.com/Mujtabawebdev)",
+  "contributors": [
+    "Rudra Sarker (https://github.com/rudra496) - original author"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Mujtabawebdev/ProseKit"
+  },
+  "homepage": "https://github.com/Mujtabawebdev/ProseKit#readme",
+  "keywords": [
+    "ai-humanizer",
+    "ai-detector",
+    "text-rewriter",
+    "style-aware",
+    "academic-writing",
+    "nextjs",
+    "open-source"
+  ],
+  "overrides": {
+    "js-yaml": "^4.3.0",
+    "esbuild": "^0.28.1",
+    "postcss": "^8.5.25",
+    "sharp": "^0.35.3",
+    "dompurify": "^3.4.13",
+    "brace-expansion": "1.1.18",
+    "nanoid": "^3.3.18"
+  },
+  "resolutions": {
+    "nanoid": "^3.3.18"
+  },
+  "pnpm": {
+    "overrides": {
+      "esbuild": "^0.28.1",
+      "js-yaml": "^4.3.0",
+      "postcss": "^8.5.25",
+      "sharp": "^0.35.3",
+      "dompurify": "^3.4.13",
+      "brace-expansion": "1.1.18",
+      "nanoid": "^3.3.18"
+    }
+  }
+}

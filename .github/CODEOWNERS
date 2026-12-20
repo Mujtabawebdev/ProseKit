@@ -1,0 +1,15 @@
+# Default owners
+* @Mujtabawebdev
+
+# Workflows and governance
+.github/ @Mujtabawebdev
+
+# Application and libraries
+app/ @Mujtabawebdev
+components/ @Mujtabawebdev
+lib/ @Mujtabawebdev
+scripts/ @Mujtabawebdev
+
+# Documentation
+docs/ @Mujtabawebdev
+*.md @Mujtabawebdev

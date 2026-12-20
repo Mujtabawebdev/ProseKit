@@ -1,0 +1,38 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { webProviderBlockReason } from '@/lib/server/web-provider-guard';
+import { generateAlternatives } from '@/lib/server/providers-runtime';
+import { getSystemPrompt } from '@/lib/prompts';
+import { checkRateLimit, getClientIp } from '@/lib/rate-limit';
+
+export async function POST(request: NextRequest) {
+  try {
+    // Rate limiting
+    const ip = getClientIp(request.headers);
+    const rateLimit = checkRateLimit(ip);
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        { success: false, error: 'Rate limit exceeded. Please try again later.' },
+        { status: 429 },
+      );
+    }
+
+    // Body size guard
+    const contentLength = parseInt(request.headers.get('content-length') || '0', 10);
+    if (contentLength > 2_000_000) {
+      return NextResponse.json({ success: false, error: 'Request body too large.' }, { status: 413 });
+    }
+
+    const { original, current, style, model, apiKey } = await request.json();
+    if (!original || !model || !apiKey) return NextResponse.json({ success: false, error: 'Missing fields' }, { status: 400 });
+    const blocked = webProviderBlockReason(model);
+    if (blocked) return NextResponse.json({ success: false, error: blocked }, { status: 400 });
+
+    const systemPrompt = getSystemPrompt(style);
+    const alternatives = await generateAlternatives(model, apiKey, original, current, systemPrompt, 3);
+    return NextResponse.json({ success: true, alternatives });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Internal error';
+    const isActionable = /timeout|timed out|unreachable|502|503|504|400|401|403|404|429|API error|quota|rate limit|unauthorized|forbidden|invalid api key/i.test(message);
+    return NextResponse.json({ success: false, error: isActionable ? message : 'Internal error' }, { status: 500 });
+  }
+}

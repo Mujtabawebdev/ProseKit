@@ -1,0 +1,7 @@
+title: ProseKit
+description: "Open-source AI writing toolkit"
+url: "https://github.com/Mujtabawebdev/ProseKit"
+markdown: kramdown
+theme: null
+gems: []
+keep_files: ["index.html", "robots.txt", "sitemap.xml", "og-image.png"]

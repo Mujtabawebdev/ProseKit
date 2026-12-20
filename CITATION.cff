@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use ProseKit, please cite it as below."
+title: "ProseKit: Open-source AI writing toolkit"
+authors:
+  - alias: "Mujtabawebdev"
+  - family-names: "Sarker"
+    given-names: "Rudra"
+    orcid: "https://orcid.org/0009-0001-4545-0932"
+abstract: "ProseKit is an open-source AI writing toolkit: it rewrites AI text to sound natural, checks it with a built-in detector, and edits Word files sentence by sentence while keeping their original formatting."
+version: "2.4.2"
+license: "MIT"
+repository-code: "https://github.com/Mujtabawebdev/ProseKit"
+keywords:
+  - "ai-writing"
+  - "nlp"
+  - "natural-language-processing"
+  - "docx"
+  - "open-source"
