@@ -4,7 +4,7 @@ name: Security Sweep
 #   1. npm audit (prod + full) and emit a severity breakdown
 #   2. Generate a CycloneDX SBOM (prod + full) and upload as an artifact
 #   3. Open / update / close a tracking issue (#security-sweep) based on findings
-# Does not gate CI — it reports. Auto-fixes are owned by Dependabot + Autopilot.
+# Does not gate CI — it reports. Fixes arrive as Dependabot PRs on dev.
 
 on:
   schedule:
@@ -113,7 +113,7 @@ jobs:
 
           $body
 
-          _Auto-managed by the Security Sweep workflow. Resolve via Dependabot PRs (auto-merged by Dependabot Autopilot), then the next sweep will close this issue._"
+          _Auto-managed by the Security Sweep workflow. Resolve by reviewing and merging the Dependabot PRs on dev, then the next sweep will close this issue._"
           fi
 
       - name: Close tracking issue when clean

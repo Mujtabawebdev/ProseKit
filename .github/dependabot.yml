@@ -1,20 +1,20 @@
 version: 2
 updates:
-  - package-ecosystem: "pip"
-    directory: "/"
-    schedule:
-      interval: "daily"
+  # Update PRs target dev (not main) and arrive weekly. Review and merge them
+  # yourself, then merge dev into main as usual.
   - package-ecosystem: "npm"
     directory: "/"
+    target-branch: "dev"
     schedule:
-      interval: "daily"
+      interval: "weekly"
     ignore:
       # typescript >=7 cannot resolve in this repo: eslint-config-next@16.3.x
       # bundles @typescript-eslint/typescript-estree, which peers <6.1.0, so
-      # pnpm's strict resolution fails and kills the whole daily update job.
+      # pnpm's strict resolution fails and kills the whole update job.
       - dependency-name: "typescript"
         update-types: ["version-update:semver-major"]
   - package-ecosystem: "github-actions"
     directory: "/"
+    target-branch: "dev"
     schedule:
-      interval: "daily"
+      interval: "weekly"
