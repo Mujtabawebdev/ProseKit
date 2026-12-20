@@ -17,28 +17,50 @@ function decode(data: string): string {
   return decodeURIComponent(escape(atob(data)));
 }
 
-// Local development only: NEXT_PUBLIC_DEV_GEMINI_API_KEY (in .env.local) is
-// copied into Settings once, as if the user had typed it, and Gemini becomes
-// the selected provider if none was picked. The user can change or delete it
-// in Settings afterwards; the flag stops it from coming back. Production
-// builds never read the variable, so the key is not bundled into the site.
-const DEV_SEEDED_FLAG = 'stealthhumanizer_dev_key_seeded';
-const DEV_GEMINI_KEY =
-  process.env.NODE_ENV === 'development' ? process.env.NEXT_PUBLIC_DEV_GEMINI_API_KEY : undefined;
+// Local development only: each NEXT_PUBLIC_DEV_<PROVIDER>_API_KEY (in
+// .env.local) is copied into Settings once, as if the user had typed it, and
+// Gemini becomes the selected provider if none was picked. The user can change
+// or delete a key in Settings afterwards; the seeded list stops it from coming
+// back. Production builds never read the variables, so the keys are not
+// bundled into the site. Each variable must be written out in full so Next.js
+// can inline it.
+const IS_DEV = process.env.NODE_ENV === 'development';
+const DEV_KEYS: Record<string, string | undefined> = IS_DEV
+  ? {
+      gemini: process.env.NEXT_PUBLIC_DEV_GEMINI_API_KEY,
+      groq: process.env.NEXT_PUBLIC_DEV_GROQ_API_KEY,
+      mistral: process.env.NEXT_PUBLIC_DEV_MISTRAL_API_KEY,
+      openrouter: process.env.NEXT_PUBLIC_DEV_OPENROUTER_API_KEY,
+    }
+  : {};
+// Old flag: set once Gemini had been seeded under the single-key version.
+const LEGACY_DEV_SEEDED_FLAG = 'stealthhumanizer_dev_key_seeded';
+const DEV_SEEDED_LIST = 'stealthhumanizer_dev_keys_seeded';
 
 function seedDevApiKey(): void {
-  if (!DEV_GEMINI_KEY) return;
+  const pending = Object.entries(DEV_KEYS).filter(([, v]) => v?.trim());
+  if (pending.length === 0) return;
   try {
-    if (localStorage.getItem(DEV_SEEDED_FLAG)) return;
-    localStorage.setItem(DEV_SEEDED_FLAG, '1');
+    let seeded: string[] = [];
+    try { seeded = JSON.parse(localStorage.getItem(DEV_SEEDED_LIST) || '[]'); } catch { seeded = []; }
+    if (localStorage.getItem(LEGACY_DEV_SEEDED_FLAG) && !seeded.includes('gemini')) seeded.push('gemini');
+
+    const todo = pending.filter(([id]) => !seeded.includes(id));
+    if (todo.length === 0) return;
+
     const raw = localStorage.getItem(KEYS.API_KEYS);
     let keys: ApiKeys = {};
     if (raw) {
       try { keys = JSON.parse(decode(raw)); } catch { keys = JSON.parse(raw); }
     }
-    if (!keys.gemini?.trim()) {
-      localStorage.setItem(KEYS.API_KEYS, encode(JSON.stringify({ ...keys, gemini: DEV_GEMINI_KEY })));
-      if (!localStorage.getItem(KEYS.PREFERRED_MODEL)) localStorage.setItem(KEYS.PREFERRED_MODEL, 'gemini');
+    for (const [id, value] of todo) {
+      if (!keys[id]?.trim()) keys[id] = value!.trim();
+      seeded.push(id);
+    }
+    localStorage.setItem(KEYS.API_KEYS, encode(JSON.stringify(keys)));
+    localStorage.setItem(DEV_SEEDED_LIST, JSON.stringify(seeded));
+    if (keys.gemini?.trim() && !localStorage.getItem(KEYS.PREFERRED_MODEL)) {
+      localStorage.setItem(KEYS.PREFERRED_MODEL, 'gemini');
     }
   } catch {
     // Storage unavailable: just skip seeding.
