@@ -3,7 +3,8 @@
 import { DetectionResult, SentenceDetectionResult, DetailedDetectionReport } from './types';
 import { calculateReadability } from './readability';
 import type { CorpusStyleModel, CalibratedThresholds } from './style-model';
-import { splitIntoSentences } from './text-utils';
+import { countWords, splitIntoSentences } from './text-utils';
+import { calibratedAiProbability } from './detector-calibration';
 
 // ==================== PATTERN DATABASES ====================
 
@@ -392,7 +393,65 @@ export function getHumanScoreRange(): { min: number; max: number; median: number
   return { min: 50, max: 90, median: 70 };
 }
 
+/**
+ * Detects AI-written text. The overall score (0-100, higher = more human) and
+ * verdict come from the trained calibration model (detector-calibration.ts),
+ * which is measured by `npm run bench:detector`. Sentence scores keep their
+ * heuristic ranking but are shifted to agree with the calibrated overall score.
+ */
 export function detectAI(text: string): DetectionResult {
+  const raw = detectAIHeuristic(text);
+  const aiProb = calibratedAiProbability(text, raw);
+  if (aiProb === null) return raw;
+
+  // The model was trained on texts of 40+ words; below that, lean on the
+  // heuristic score proportionally.
+  const words = countWords(text);
+  const trust = Math.min(1, words / 40);
+  const calibratedScore = 100 * (1 - aiProb);
+  const score = Math.round(trust * calibratedScore + (1 - trust) * raw.score);
+  const p = 1 - score / 100;
+
+  let overallVerdict: 'human' | 'ai' | 'mixed';
+  if (p >= CALIBRATED_AI_MIN) overallVerdict = 'ai';
+  else if (p >= CALIBRATED_MIXED_MIN) overallVerdict = 'mixed';
+  else overallVerdict = 'human';
+
+  // Shift sentence scores by the same amount so they line up with the
+  // overall score, and re-label them with the sentence thresholds.
+  const offset = score - raw.score;
+  const sFloor = calibratedThresholds?.humanScoreMin ?? 55;
+  const sMid = Math.max(20, sFloor - 20);
+  const sentences = raw.sentences.map(s => {
+    const shifted = Math.max(0, Math.min(100, Math.round(s.score + offset)));
+    const classification: 'human' | 'maybe' | 'ai' =
+      shifted >= sFloor ? 'human' : shifted >= sMid ? 'maybe' : 'ai';
+    return { ...s, score: shifted, classification };
+  });
+
+  const margin = Math.round((raw.confidenceInterval.upper - raw.confidenceInterval.lower) / 2);
+  return {
+    ...raw,
+    score,
+    overallVerdict,
+    sentences,
+    confidenceInterval: {
+      lower: Math.max(0, score - margin),
+      upper: Math.min(100, score + margin),
+    },
+  };
+}
+
+/** AI probability at or above which the calibrated verdict is "ai". */
+const CALIBRATED_AI_MIN = 0.6;
+/** AI probability at or above which the calibrated verdict is "mixed". */
+const CALIBRATED_MIXED_MIN = 0.4;
+
+/**
+ * The original hand-weighted 12-metric detector, without calibration. Kept for
+ * feature extraction and as the "built-in" baseline in the benchmark.
+ */
+export function detectAIHeuristic(text: string): DetectionResult {
   const sentences = splitIntoSentences(text);
   const sentenceResults = sentences.map(analyzeSentence);
 

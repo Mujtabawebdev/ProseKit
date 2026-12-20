@@ -1,0 +1,156 @@
+{
+  "date": "2026-12-20T20:24:00.373Z",
+  "samples": 360,
+  "detectors": {
+    "heuristic": {
+      "name": "Old 12-metric heuristic, uncalibrated (detectAIHeuristic)",
+      "failed": 0,
+      "overall": {
+        "n": 360,
+        "acc": 0.5,
+        "caught": 0,
+        "falsePos": 0,
+        "auc": 0.7430092592592593,
+        "best": {
+          "acc": 0.6861111111111111,
+          "threshold": 0.2
+        }
+      },
+      "perSource": {
+        "hc3": {
+          "n": 120,
+          "acc": 0.5,
+          "caught": 0,
+          "falsePos": 0,
+          "auc": 0.8169444444444445,
+          "best": {
+            "acc": 0.7583333333333333,
+            "threshold": 0.18
+          }
+        },
+        "openalex": {
+          "n": 120,
+          "acc": 0.5,
+          "caught": 0,
+          "falsePos": 0,
+          "auc": 0.5913888888888889,
+          "best": {
+            "acc": 0.575,
+            "threshold": 0.24
+          }
+        },
+        "raid": {
+          "n": 120,
+          "acc": 0.5,
+          "caught": 0,
+          "falsePos": 0,
+          "auc": 0.8473611111111111,
+          "best": {
+            "acc": 0.7916666666666666,
+            "threshold": 0.21
+          }
+        }
+      }
+    },
+    "app": {
+      "name": "App detector, calibrated (detectAI)",
+      "failed": 0,
+      "overall": {
+        "n": 360,
+        "acc": 0.7722222222222223,
+        "caught": 0.8277777777777777,
+        "falsePos": 0.2833333333333333,
+        "auc": 0.8439506172839506,
+        "best": {
+          "acc": 0.7833333333333333,
+          "threshold": 0.44
+        }
+      },
+      "perSource": {
+        "hc3": {
+          "n": 120,
+          "acc": 0.875,
+          "caught": 0.8666666666666667,
+          "falsePos": 0.11666666666666667,
+          "auc": 0.9566666666666667,
+          "best": {
+            "acc": 0.9,
+            "threshold": 0.41
+          }
+        },
+        "openalex": {
+          "n": 120,
+          "acc": 0.6083333333333333,
+          "caught": 0.7,
+          "falsePos": 0.48333333333333334,
+          "auc": 0.6505555555555556,
+          "best": {
+            "acc": 0.6333333333333333,
+            "threshold": 0.41
+          }
+        },
+        "raid": {
+          "n": 120,
+          "acc": 0.8333333333333334,
+          "caught": 0.9166666666666666,
+          "falsePos": 0.25,
+          "auc": 0.9215277777777777,
+          "best": {
+            "acc": 0.875,
+            "threshold": 0.58
+          }
+        }
+      }
+    },
+    "ensemble": {
+      "name": "Local ensemble (lib/detection-ensemble)",
+      "failed": 0,
+      "overall": {
+        "n": 360,
+        "acc": 0.6944444444444444,
+        "caught": 0.5,
+        "falsePos": 0.1111111111111111,
+        "auc": 0.8293518518518519,
+        "best": {
+          "acc": 0.7833333333333333,
+          "threshold": 0.33
+        }
+      },
+      "perSource": {
+        "hc3": {
+          "n": 120,
+          "acc": 0.6583333333333333,
+          "caught": 0.31666666666666665,
+          "falsePos": 0,
+          "auc": 0.9444444444444444,
+          "best": {
+            "acc": 0.8833333333333333,
+            "threshold": 0.29
+          }
+        },
+        "openalex": {
+          "n": 120,
+          "acc": 0.6333333333333333,
+          "caught": 0.5,
+          "falsePos": 0.23333333333333334,
+          "auc": 0.6695833333333333,
+          "best": {
+            "acc": 0.6333333333333333,
+            "threshold": 0.29
+          }
+        },
+        "raid": {
+          "n": 120,
+          "acc": 0.7916666666666666,
+          "caught": 0.6833333333333333,
+          "falsePos": 0.1,
+          "auc": 0.9075,
+          "best": {
+            "acc": 0.8833333333333333,
+            "threshold": 0.4
+          }
+        }
+      }
+    }
+  }
+}
