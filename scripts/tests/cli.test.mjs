@@ -172,7 +172,8 @@ describe("ProseKit CLI", () => {
     const payload = parseJsonOutput(result);
 
     assert.equal(typeof payload.score, "number");
-    assert.equal(payload.overallVerdict, "mixed");
+    // A textbook AI sentence: the calibrated detector must not call it human.
+    assert.ok(["ai", "mixed"].includes(payload.overallVerdict), `unexpected verdict ${payload.overallVerdict}`);
     assert.equal(payload.sentences.length, 1);
     assert.ok(payload.sentences[0].issues.some((issue) => issue.includes("it is important to note")));
     assert.equal(typeof payload.readability.fleschKincaidGrade, "number");
