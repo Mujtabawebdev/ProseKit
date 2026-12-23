@@ -106,9 +106,16 @@ async function main() {
       }
     }
     const overall = metrics(scored);
-    const perSource = Object.fromEntries(sources.map(src => [src, metrics(scored.filter(s => s.source === src))]));
+    // A source with only AI texts (e.g. "humanized") is scored against every
+    // human text in the set, so its AUC / false+ are meaningful.
+    const allHuman = scored.filter(s => !s.ai);
+    const perSource = Object.fromEntries(sources.map(src => {
+      const rows = scored.filter(s => s.source === src);
+      return [src, metrics(rows.some(s => !s.ai) ? rows : [...rows, ...allHuman])];
+    }));
 
     console.log(`== ${d.name}  [${((Date.now() - started) / 1000).toFixed(1)}s${failed ? `, ${failed} failed` : ''}]`);
+    console.log('   (humanized = humanized AI vs all human texts)');
     console.log('   source      n    acc@0.5  caught  false+   AUC    best (cut-off)');
     for (const [name, m] of [['ALL', overall], ...Object.entries(perSource)] as [string, ReturnType<typeof metrics>][]) {
       console.log(`   ${name.padEnd(9)} ${String(m.n).padStart(4)}   ${pct(m.acc)}  ${pct(m.caught)}  ${pct(m.falsePos)}  ${Number.isNaN(m.auc) ? ' -  ' : m.auc.toFixed(3)}  ${pct(m.best.acc)} (${m.best.threshold})`);

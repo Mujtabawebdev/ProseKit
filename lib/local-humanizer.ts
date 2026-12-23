@@ -1,6 +1,7 @@
 import { StylePreset } from '@/lib/types';
 import { postprocess } from '@/lib/postprocess';
 import { splitIntoSentences } from '@/lib/text-utils';
+import { splitAtSafeConjunction } from '@/lib/safe-split';
 
 interface LocalHumanizeOptions {
   style?: StylePreset;
@@ -113,11 +114,9 @@ function varyOpening(sentence: string, index: number, _style: StylePreset, seed:
 
 function splitLongSentence(sentence: string): string {
   if (sentence.length < 180) return sentence;
-  const match = sentence.match(/^(.{80,}?)(,\s+(?:and|but|while|which|because)\s+)(.{60,})$/i);
-  if (!match) return sentence;
-  const first = match[1].trim().replace(/[;,:-]+$/, '');
-  const second = match[3].trim();
-  return `${first}. ${second.charAt(0).toUpperCase()}${second.slice(1)}`;
+  // The old split dropped the connective (", because X" -> ". X", ", which
+  // handles X" -> ". Handles X"), losing meaning and leaving fragments.
+  return splitAtSafeConjunction(sentence, { minHeadChars: 80, minTailChars: 60 });
 }
 
 function preserveTerminalSpacing(original: string, rewritten: string): string {

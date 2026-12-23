@@ -38,6 +38,27 @@ describe('alignParagraphs', () => {
     expect(texts[1]).toMatch(/nothing else\.$/);
   });
 
+  it('spreads a document returned as one block back over its paragraphs', () => {
+    // The model (or a cleanup step) collapsed every paragraph break.
+    const out = [
+      'Lots of small businesses get phone calls about prices and timings every day.',
+      'The platform answers each call using only the documents a business uploads.',
+      'Each call gets logged with a summary and transcript for the owner.',
+    ].join(' ');
+    const { texts, matched } = alignParagraphs(orig, out);
+    expect(matched).toBe(3);
+    expect(texts[0]).toMatch(/^Lots of small businesses.*every day\.$/);
+    expect(texts[1]).toMatch(/^The platform answers each call.*uploads\.$/);
+    expect(texts[2]).toMatch(/^Each call gets logged.*owner\.$/);
+  });
+
+  it('never pours a merged document into a single paragraph', () => {
+    const many = Array.from({ length: 12 }, (_, i) => `Section ${i} talks about topic${i} and detail${i} for the reader.`);
+    const out = many.map((p) => p.replace('talks about', 'covers')).join(' ');
+    const { texts } = alignParagraphs(many, out);
+    for (const [i, t] of texts.entries()) expect(t).toContain(`topic${i} `);
+  });
+
   it('strips markdown the model may add', () => {
     const { texts } = alignParagraphs(['One para here.'], '## **Bold** heading text');
     expect(texts[0]).toBe('Bold heading text');

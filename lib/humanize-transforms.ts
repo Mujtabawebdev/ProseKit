@@ -360,18 +360,22 @@ function applyAdverbVariationSafe(text: string, maxSwaps: number): string {
 
 /** Natural cadence: give uniform 12–22 word sentences an em-dash break. */
 function applyCadence(s: string): string {
-  const sentences = s.match(/[^.!?]+[.!?]+[\s]*/g) || [s];
+  // Keep each sentence's own trailing whitespace: re-joining with ' ' used to
+  // erase every paragraph break (and dropped any text after the last period).
+  const sentences = s.match(/[^.!?]+[.!?]+\s*|[^.!?]+$/g) || [s];
   const adjusted = sentences.map((sent) => {
     const trimmed = sent.trim();
+    const trailing = sent.slice(sent.trimEnd().length);
+    const leading = sent.slice(0, sent.length - sent.trimStart().length);
     const words = trimmed.split(/\s+/);
     if (words.length >= 12 && words.length <= 22 && !/[—()[\]]/.test(trimmed)) {
       if (/,\s*(?:and|allowing|helping|especially|particularly)\b/i.test(trimmed)) {
-        return trimmed.replace(/,\s*(allowing|helping|especially|particularly)\b/i, ' — $1');
+        return leading + trimmed.replace(/,\s*(allowing|helping|especially|particularly)\b/i, ' — $1') + trailing;
       }
     }
-    return trimmed;
+    return sent;
   });
-  return adjusted.join(' ');
+  return adjusted.join('');
 }
 
 /**
@@ -455,7 +459,9 @@ export function applyHumanizeTransforms(text: string, opts: HumanizeTransformOpt
   // Phrase swaps are case-insensitive, so a sentence-initial match ("Delving
   // into ...") can be replaced by a lowercase literal ("examining ...").
   // Re-capitalize every sentence start after the rule pass.
-  s = s.replace(/(?:^|(?<=[.!?]\s))([a-z])/g, (_m, c: string) => c.toUpperCase());
+  // Not after an abbreviation: "Lewis et al. in 2020" stays lowercase.
+  s = s.replace(/(?:^|(?<=[.!?]\s))([a-z])/g, (m: string, c: string, offset: number, full: string) =>
+    /(?:\bet al|\b(?:e\.g|i\.e|vs|etc|cf|approx|Fig|Eq|No|Dr|Mr|Mrs|Ms|Prof|St))\.\s$/i.test(full.slice(Math.max(0, offset - 12), offset)) ? m : c.toUpperCase());
 
   s = applyCadence(s);
 

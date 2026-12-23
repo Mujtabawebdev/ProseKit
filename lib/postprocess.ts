@@ -5,6 +5,7 @@
 import { getRandomSafeSynonym } from './synonyms';
 import { applyCollocation, applyRandomCollocation } from './collocations';
 import { isFormalStyle } from './humanize-transforms';
+import { splitAtSafeConjunction } from './safe-split';
 import type { CorpusStyleModel } from './style-model';
 import { loadStyleModel } from './style-model';
 import { calculateReadability } from './readability';
@@ -25,10 +26,16 @@ function splitSentences(text: string): string[] {
   // numbers, and IPs (e.g., "Llama 3.x", "0.5", "192.168.1.1", "file.ext",
   // "docs.example.com", "tailwind.config.js") so they aren't treated as sentence
   // boundaries. Match alnum-period-alnum with no whitespace on either side.
-  const PERIOD_PLACEHOLDER = '';
-  const protectedText = text.replace(/([a-zA-Z0-9])\.(?=[a-zA-Z0-9])/g, `$1${PERIOD_PLACEHOLDER}`);
-  return protectedText.match(/[^.!?]*[.!?]+[\s]*/g)
-    ?.map(s => s.trim().replace(new RegExp(PERIOD_PLACEHOLDER, 'g'), '.'))
+  // More generally, a terminator only ends a sentence when whitespace or the
+  // end of text follows it, so "(n.d.)" and "https://x.com/" stay whole.
+  // The trailing `|[^.!?]+$` keeps text after the last terminator: without it
+  // a paragraph like "Mr. Munawar Hussain, Assistant Professor" came back as
+  // just "Mr." (every word after the last period was silently dropped).
+  const PROTECT: Record<string, string> = { '.': '\u0001', '!': '\u0002', '?': '\u0003' };
+  const RESTORE: Record<string, string> = { '\u0001': '.', '\u0002': '!', '\u0003': '?' };
+  const protectedText = text.replace(/[.!?](?=[^\s.!?])/g, (c) => PROTECT[c]);
+  return protectedText.match(/[^.!?]*[.!?]+\s*|[^.!?]+$/g)
+    ?.map(s => s.trim().replace(/[\u0001-\u0003]/g, (c) => RESTORE[c]))
     .filter(s => s.length > 0) || [text.trim()];
 }
 
@@ -49,15 +56,29 @@ function wordCount(text: string): number {
 // a sentence starting lowercase; this restores correct casing without touching the
 // interior of words. Skips likely abbreviations (e.g. "U.S.", "Dr.", "e.g.") by
 // not capitalizing after a 1-2 letter token that ends in a period.
-const ABBREVIATION_TAIL = /(?:^|\s)(?:[A-Za-z]\.){1,2}$|(?:Dr|Mr|Mrs|Ms|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e|cf|approx|Inc|Ltd|Co|Corp|No)\.$/;
+// "et al." is the common one in academic text: "Lewis et al. in 2020" must not
+// become "Lewis et al. In 2020".
+const ABBREVIATION_TAIL = /(?:^|\s)(?:[A-Za-z]\.){1,2}$|\b(?:et al|Dr|Mr|Mrs|Ms|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e|cf|approx|Inc|Ltd|Co|Corp|No|Fig|Figs|Eq|Eqs|Vol|pp|ca)\.$/i;
+
+/**
+ * Collapse accidental doubled periods ("human.." / "end. .") to one, but keep
+ * a real "..." ellipsis. The old `/\.\s*\./g` cleanup turned "..." into ".."
+ * (it replaced the first two dots and left the third).
+ */
+function collapseDoubledPeriods(text: string): string {
+  return text.replace(/\.(?:[ \t]*\.)+/g, (m) => (m === '...' ? m : '.'));
+}
 
 function capitalizeSentenceStarts(text: string): string {
   return text.replace(
     /(^|[.!?]["')\]]?\s+|\n\s*)([a-z])/g,
     (match, prefix: string, ch: string, offset: number) => {
       // Avoid capitalizing right after an abbreviation ("e.g. word" -> "e.g. Word").
-      const before = text.slice(0, offset + prefix.length);
+      // trimEnd: the prefix ends in whitespace, but ABBREVIATION_TAIL is anchored on the period.
+      const before = text.slice(0, offset + prefix.length).trimEnd();
       if (ABBREVIATION_TAIL.test(before)) return match;
+      // Never capitalize a URL ("https://..." -> "Https://...").
+      if (/^(?:https?:\/\/|www\.)/i.test(text.slice(offset + prefix.length))) return match;
       return prefix + ch.toUpperCase();
     }
   );
@@ -120,15 +141,21 @@ function swapSynonyms(text: string, intensity: number = 10): string {
       continue;
     }
 
-    if (chance(swapChance)) {
-      const synonym = getRandomSafeSynonym(word);
+    // Tokens carry their punctuation ("use.", "(help", "business's"). Swap
+    // only the bare word and put the punctuation back; a token whose core is
+    // not plain letters (possessive, contraction, hyphenated, digits) is left
+    // alone. Previously the synonym replaced the whole token, so "people use.
+    // This" became "people employ This" (sentence period lost).
+    const parts = word.match(/^([^A-Za-z]*)([A-Za-z]+)([^A-Za-z]*)$/);
+    if (parts && chance(swapChance)) {
+      const [, lead, core, trail] = parts;
+      const synonym = getRandomSafeSynonym(core);
       if (synonym) {
         // Preserve capitalization
-        if (/^[A-Z]/.test(word) && /^[a-z]/.test(synonym)) {
-          result.push(synonym.charAt(0).toUpperCase() + synonym.slice(1));
-        } else {
-          result.push(synonym);
-        }
+        const cased = /^[A-Z]/.test(core) && /^[a-z]/.test(synonym)
+          ? synonym.charAt(0).toUpperCase() + synonym.slice(1)
+          : synonym;
+        result.push(lead + cased + trail);
         continue;
       }
     }
@@ -278,6 +305,9 @@ function addPunctuationNoise(text: string): string {
 // ==================== 2d. SENTENCE LENGTH MANIPULATION ====================
 
 function manipulateSentenceLengths(text: string): string {
+  // Work per paragraph: joining all sentences with ' ' used to erase every
+  // paragraph break in the document.
+  if (/\n\s*\n/.test(text)) return joinParagraphs(splitParagraphs(text).map(manipulateSentenceLengths));
   const sentences = splitSentences(text);
   const result: string[] = [];
 
@@ -292,41 +322,15 @@ function manipulateSentenceLengths(text: string): string {
     // ("Never share keys" -> "and never share keys"). Splitting long sentences
     // below is kept because it capitalizes correctly.
 
-    // Split long sentences (>30 words) at a natural break point with 30% chance
+    // Split long sentences (>30 words) with 30% chance, ONLY at a coordinator
+    // that starts an independent clause, keeping the conjunction. The old
+    // version split at a random middle comma (the conjunction patterns never
+    // matched: String.match with a /g regex has no .index), which turned
+    // "..., all in one place, is missing." into "All in one place. Is missing."
     if (wc > 30 && chance(0.30)) {
-      // Find a natural break: comma, "and", "but", "which", "that"
-      const text = sentence.trim();
-      const breakPatterns = [
-        /,\s+(?:and|but|or|while)\s+/gi,
-        /,\s+(?:which|that|where|when|who)\s+/gi,
-        /,\s+(?:however|therefore|moreover|furthermore)\s+/gi,
-      ];
-
-      let breakPoint = -1;
-
-      for (const pattern of breakPatterns) {
-        const match = text.match(pattern);
-        if (match && match.index !== undefined && match.index > 10 && match.index < text.length - 10) {
-          breakPoint = match.index;
-          break;
-        }
-      }
-
-      // Fallback: split at a comma in the middle
-      if (breakPoint === -1) {
-        const commas = Array.from(text.matchAll(/,\s+/g));
-        const middleCommas = commas.filter(c => c.index !== undefined && c.index > text.length * 0.3 && c.index < text.length * 0.7);
-        if (middleCommas.length > 0) {
-          const c = randomPick(middleCommas);
-          breakPoint = c.index!;
-        }
-      }
-
-      if (breakPoint > 0) {
-        const first = text.slice(0, breakPoint).replace(/[,:]$/, '');
-        const second = text.slice(breakPoint).replace(/^,?\s*/, '');
-        const secondCapitalized = second.charAt(0).toUpperCase() + second.slice(1);
-        result.push(first + '. ' + secondCapitalized);
+      const split = splitAtSafeConjunction(sentence);
+      if (split !== sentence) {
+        result.push(split);
         continue;
       }
     }
@@ -365,10 +369,21 @@ function ensureBurstiness(text: string): string {
     if (isUniform && chance(0.75)) {
       // Forcefully merge two adjacent short/medium sentences to create a spike in variance
       for (let i = 0; i < sentences.length - 1; i++) {
-        if (lengths[i] < 20 && lengths[i + 1] < 20) {
-          // Remove the punctuation of the first sentence and join with semicolon
-          const s1 = sentences[i].replace(/[.!?]+$/, '');
-          const s2 = sentences[i + 1].charAt(0).toLowerCase() + sentences[i + 1].slice(1);
+        // Only merge two plain statements: a question/exclamation, an
+        // ellipsis, or an abbreviation-final "sentence" ("Lewis et al." -
+        // the splitter treats its period as a boundary) must stay as is.
+        if (
+          lengths[i] >= 3 && lengths[i] < 20 && lengths[i + 1] >= 3 && lengths[i + 1] < 20 &&
+          /[A-Za-z0-9)]{2}\.$/.test(sentences[i]) && !ABBREVIATION_TAIL.test(sentences[i])
+        ) {
+          // Remove the period of the first sentence and join with semicolon.
+          // Lowercase the next word only when it is a common sentence opener,
+          // so proper nouns and "I" keep their capital.
+          const s1 = sentences[i].replace(/\.$/, '');
+          const next = sentences[i + 1];
+          const s2 = /^(?:The|This|That|These|Those|It|Its|They|Their|There|A|An|He|She|We|You|Each|Every|Many|Most|Some)\b/.test(next)
+            ? next.charAt(0).toLowerCase() + next.slice(1)
+            : next;
           sentences.splice(i, 2, s1 + '; ' + s2);
           break; // Do one merge per uniform paragraph
         }
@@ -483,20 +498,9 @@ function adjustSentenceLengthsToCorpus(text: string, model: CorpusStyleModel): s
 }
 
 function trySplitSentence(sentence: string): string {
-  const breakPatterns = [
-    /,\s+(?:and|but|or|while|whereas|which|that)\s+/gi,
-    /,\s+(?:however|therefore|meaning)\s+/gi,
-  ];
-  for (const pattern of breakPatterns) {
-    const match = sentence.match(pattern);
-    if (match && match.index !== undefined && match.index > 10 && match.index < sentence.length - 10) {
-      const first = sentence.slice(0, match.index).replace(/[,]$/, '');
-      const second = sentence.slice(match.index).replace(/^,?\s*/, '');
-      const capitalized = second.charAt(0).toUpperCase() + second.slice(1);
-      return first + '. ' + capitalized;
-    }
-  }
-  return sentence;
+  // Splitting at ", which/that/while ..." made "Which ..." fragments; only the
+  // conjunction-keeping split is meaning-safe.
+  return splitAtSafeConjunction(sentence);
 }
 
 function adjustTransitionFrequency(text: string, model: CorpusStyleModel): string {
@@ -526,7 +530,7 @@ function adjustTransitionFrequency(text: string, model: CorpusStyleModel): strin
         return match;
       });
     }
-    return result.replace(/\s{2,}/g, ' ').replace(/\.+\./g, '.');
+    return result.replace(/[ \t]{2,}/g, ' ').replace(/\.(?:[ \t]*\.)+/g, (m) => (m === '...' ? m : '.'));
   }
   return text;
 }
@@ -552,8 +556,11 @@ function injectHumanVoice(text: string, model: CorpusStyleModel): string {
     for (const [expanded, contracted] of expansions) {
       if (currentPer1000 >= contractionMean) break;
       if (result.toLowerCase().includes(expanded)) {
-        const regex = new RegExp(expanded.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-        result = result.replace(regex, contracted);
+        // Word boundaries: without them 'it is' matched inside 'unit is' /
+        // 'limit is' ('The unit is' -> 'The unit's'). Keep a leading capital.
+        const regex = new RegExp('\\b' + expanded.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'i');
+        if (!regex.test(result)) continue;
+        result = result.replace(regex, (m) => (/^[A-Z]/.test(m) ? contracted.charAt(0).toUpperCase() + contracted.slice(1) : contracted));
         break; // One per pass
       }
     }
@@ -604,7 +611,7 @@ function aggressiveSynonymSwap(text: string, style?: StylePreset): string {
     [/\bfacilitate\b/gi, ['help with', 'make easier', 'enable']],
     [/\bleverage\b/gi, ['use', 'take advantage of', 'build on']],
     [/\boptimize\b/gi, ['improve', 'make better', 'fine-tune']],
-    [/\bimplement\b/gi, ['set up', 'put in place', 'start using']],
+    [/\bimplement\b/gi, ['set up', 'put in place'] /* not 'start using': build != use */],
     [/\bcomprehensive\b/gi, ['thorough', 'complete', 'full']],
     [/\binnovative\b/gi, ['new', 'fresh', 'creative', 'different']],
     [/\btransformative\b/gi, isFormal ? ['major', 'significant', 'far-reaching'] : ['major', 'really big', 'a big deal']],
@@ -861,7 +868,8 @@ const AI_LEXICON_PHRASES: [RegExp, string][] = [
   [/\ba multitude of\b/gi, 'many'],
   [/\ba (?:wide|broad|vast) (?:range|array) of\b/gi, 'many'],
   [/\ba significant number of\b/gi, 'many'],
-  [/\ba (?:large|small) number of\b/gi, 'many'],
+  [/\ba large number of\b/gi, 'many'],
+  [/\ba small number of\b/gi, 'a few'], // was 'many': meaning inverted
   [/\bin terms of\b/gi, 'for'],
   [/\bwhen it comes to\b/gi, 'for'],
   [/\bon the other hand\s*,?\s*/gi, ''],
@@ -923,7 +931,7 @@ export function stripAILexicon(text: string): string {
     .replace(/,\s*,/g, ',')
     .replace(/\s+,/g, ',')
     .replace(/,\s*\./g, '.')
-    .replace(/\s{2,}/g, ' ')
+    .replace(/[ \t]{2,}/g, ' ')
     .replace(/\s+([,.;:!?])/g, '$1');
   return capitalizeSentenceStarts(r);
 }
@@ -987,8 +995,8 @@ export function stealthPostprocess(text: string, options?: { style?: StylePreset
   r = r
     .replace(/,\s*,/g, ',')
     .replace(/\s+,/g, ',')
-    .replace(/\.\s*\./g, '.')
-    .replace(/\s{2,}/g, ' ')
+    .replace(/\.(?:[ \t]*\.)+/g, (m) => (m === '...' ? m : '.'))
+    .replace(/[ \t]{2,}/g, ' ')
     .replace(/\s+([,.;:!?])/g, '$1')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
@@ -1015,8 +1023,10 @@ export function intensityPostprocess(
   r = stripAIDashes(r);
   const tidy = (s: string) =>
     capitalizeSentenceStarts(
-      s.replace(/,\s*,/g, ',').replace(/\s+,/g, ',').replace(/\s{2,}/g, ' ')
-        .replace(/\s+([,.;:!?])/g, '$1').trim()
+      collapseDoubledPeriods(
+        s.replace(/,\s*,/g, ',').replace(/[ \t]+,/g, ',').replace(/[ \t]{2,}/g, ' ')
+          .replace(/[ \t]+([,.;:!?])/g, '$1').trim()
+      )
     );
   if (intensity === 'light') return tidy(r);
   r = stripAILexicon(r);
@@ -1025,13 +1035,31 @@ export function intensityPostprocess(
   return stealthPostprocess(text, { style: options?.style });
 }
 
+/** Give `rep` the same leading-letter case as the text it replaces. */
+function matchLeadingCase(matched: string, rep: string): string {
+  if (!rep) return rep;
+  return /^[A-Z]/.test(matched)
+    ? rep.charAt(0).toUpperCase() + rep.slice(1)
+    : rep.charAt(0).toLowerCase() + rep.slice(1);
+}
+
 /**
- * Global AI-cliché and de-pronoun scrubber (ported directly from the proven deploy/main.py engine).
- * Eliminates stock AI transition phrases and removes unprompted pronoun leakage.
+ * Global AI-cliché scrubber (originally ported from the deploy/main.py engine).
+ * Eliminates stock AI transition phrases and AI-flavoured vocabulary.
+ *
+ * NOTE: this used to also "de-pronoun" the text (we -> people, our -> the,
+ * I -> the writer, you -> readers, we must -> governments and citizens must).
+ * That was removed: there is no meaning-preserving automatic replacement for
+ * first/second-person pronouns, and first person is normal in proposals,
+ * theses and reports ("We declare that this is our own work" became "People
+ * declare that this is the own work"; "Deliverable-I" became
+ * "Deliverable-the writer"). Pronouns are now always left untouched.
  */
 export function scrubAIText(text: string): string {
   let out = text.replace(/\u2019/g, "'").replace(/\u2018/g, "'");
 
+  // Each inflection is mapped separately so tense and number survive
+  // ("facilitated" -> "helped", never "helps").
   const CLICHE_SCRUB: [RegExp, string][] = [
     [/\bIt is important to note that\b/gi, ''],
     [/\bIt is worth noting that\b/gi, ''],
@@ -1046,19 +1074,38 @@ export function scrubAIText(text: string): string {
     [/\bConsequently,?\s*/gi, 'So '],
     [/\bprecipitated\b/gi, 'caused'],
     [/\bcascading\b/gi, 'chained'],
-    [/\bunprecedented\b/gi, 'record'],
     [/\bmultifaceted\b/gi, 'varied'],
-    [/\bunderscore[sd]?\b/gi, 'show'],
+    [/\bunderscores\b/gi, 'shows'],
+    [/\bunderscored\b/gi, 'showed'],
+    [/\bunderscoring\b/gi, 'showing'],
+    [/\bunderscore\b/gi, 'show'],
     [/\bdelve into\b/gi, 'dig into'],
-    [/\bfoster(?:ing|s|ed)?\b/gi, 'support'],
-    [/\bleverag(?:ing|e|es|ed)\b/gi, 'use'],
+    [/\bfostering\b/gi, 'supporting'],
+    [/\bfosters\b/gi, 'supports'],
+    [/\bfostered\b/gi, 'supported'],
+    [/\bfoster\b/gi, 'support'],
+    [/\bleveraging\b/gi, 'using'],
+    [/\bleverages\b/gi, 'uses'],
+    [/\bleveraged\b/gi, 'used'],
+    [/\bleverage\b/gi, 'use'],
     [/\bpivotal role\b/gi, 'key part'],
     [/\bin the realm of\b/gi, 'in'],
     [/\ba testament to\b/gi, 'proof of'],
     [/\bvibrant\b/gi, 'lively'],
-    [/\bnavigat(?:e|ing) the\b/gi, 'handle the'],
-    [/\bfacilitate(?:s|d)?\b/gi, 'helps'],
-    [/\butilize(?:s|d)?\b/gi, 'use'],
+    [/\bnavigate the\b/gi, 'handle the'],
+    [/\bnavigates the\b/gi, 'handles the'],
+    [/\bnavigated the\b/gi, 'handled the'],
+    [/\bnavigating the\b/gi, 'handling the'],
+    // "facilitate X" -> "help X" keeps the grammar ("help the team",
+    // "help users find"), and each tense maps to the same tense.
+    [/\bfacilitates\b/gi, 'helps'],
+    [/\bfacilitated\b/gi, 'helped'],
+    [/\bfacilitating\b/gi, 'helping'],
+    [/\bfacilitate\b/gi, 'help'],
+    [/\butilizes\b/gi, 'uses'],
+    [/\butilized\b/gi, 'used'],
+    [/\butilizing\b/gi, 'using'],
+    [/\butilize\b/gi, 'use'],
     [/\bcomprehensive\b/gi, 'complete'],
     [/\bfundamentally\b/gi, 'basically'],
     [/\bparadigm shift\b/gi, 'big change'],
@@ -1069,38 +1116,22 @@ export function scrubAIText(text: string): string {
     [/\brobust\b/gi, 'strong'],
   ];
 
-  const PRON_TRANSFORMS: [RegExp, string][] = [
-    [/\b(?:that\s+)?(?:we're|we are)\s+going\s+to\s+see\b/gi, 'ahead'],
-    [/\b(\w+)\s+(?:we're|we are)\s+facing\b/gi, '$1 the world faces'],
-    [/\b(?:we're|we are)\s+facing\b/gi, 'looming'],
-    [/\b(?:that|which)\s+(?:we've|we have)\s+never\s+(\w+)\s+before\b/gi, 'never $1 before'],
-    [/\b(?:that|which)\s+(?:we've|we have)\s+never\s+(\w+)\b/gi, 'never $1'],
-    [/\b(?:we've|we have)\s+never\s+(\w+)\b/gi, 'no one has ever $1'],
-    [/\bwe're\s+going\s+to\b/gi, 'the goal is to'],
-    [/\bwe\s+need\s+to\b/gi, 'there is a need to'],
-    [/\bwe\s+must\b/gi, 'governments and citizens must'],
-    [/\bwe\s+can\b/gi, 'it is possible to'],
-    [/\bwe\s+see\b/gi, 'observers see'],
-    [/\bwe\s+all\b/gi, 'everyone'],
-    [/\bwe\b/gi, 'people'],
-    [/\byou're\s+(\w+ing)\b/gi, 'that is $1'],
-    [/\byou\s+(?:can|could)\b/gi, 'it is possible to'],
-    [/\byou\s+(?:know|see)\b/gi, 'clearly'],
-    [/\byou\b/gi, 'readers'],
-    [/\bour\b/gi, 'the'],
-    [/\bmy\b/gi, 'the'],
-    [/\bus\b/gi, 'people'],
-    [/\bI\s+think\b/gi, 'arguably'],
-    [/\bI\b/gi, 'the writer'],
-  ];
+  for (const [pat, rep] of CLICHE_SCRUB) {
+    out = out.replace(pat, (m) => matchLeadingCase(m, rep));
+  }
 
-  for (const [pat, rep] of CLICHE_SCRUB) out = out.replace(pat, rep);
-  for (const [pat, rep] of PRON_TRANSFORMS) out = out.replace(pat, rep);
-
-  out = out.replace(/\s{2,}/g, ' ').trim();
-  out = out.replace(/^(?:[,.]|\bAnd\b|\bAlso\b)\s*/i, '');
-  out = out.split('. ').map(x => x.trim() ? x.charAt(0).toUpperCase() + x.slice(1) : '').filter(Boolean).join('. ');
-  if (out && !/[.!?]$/.test(out)) out += '.';
+  // Cleanup. Only horizontal whitespace is collapsed so paragraph breaks
+  // survive (the batch path joins chunks with "\n\n"); a line left starting
+  // with stray punctuation after a phrase removal is tidied.
+  out = out
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n[ \t]+/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .replace(/(^|\n)[,.;:][ \t]*/g, '$1')
+    .trim();
+  if (out && !/[.!?]["')\]]*$/.test(out)) out += '.';
+  // capitalizeSentenceStarts is abbreviation-aware ("e.g. word" stays lower).
   return capitalizeSentenceStarts(out);
 }
 
@@ -1117,7 +1148,7 @@ export function safeClean(text: string): string {
   r = r
     .replace(/,\s*,/g, ',')
     .replace(/\s+,/g, ',')
-    .replace(/\.\s*\./g, '.')
+    .replace(/\.(?:[ \t]*\.)+/g, (m) => (m === '...' ? m : '.'))
     .replace(/[ \t]{2,}/g, ' ')
     .replace(/\s+([,.;:!?])/g, '$1')
     .replace(/\n{3,}/g, '\n\n')
@@ -1155,8 +1186,8 @@ export function postprocess(text: string, options?: PostProcessOptions): string 
     return result
       .replace(/,\s*,/g, ',')
       .replace(/\s+,/g, ',')
-      .replace(/\.\s*\./g, '.')
-      .replace(/\s{2,}/g, ' ')
+      .replace(/\.(?:[ \t]*\.)+/g, (m) => (m === '...' ? m : '.'))
+      .replace(/[ \t]{2,}/g, ' ')
       // Remove dangling punctuation fragments (standalone periods, commas)
       .replace(/(?:^|\n)\s*[.,;:!?]\s*(?:\n|$)/g, '\n')
       // Remove orphan single-character lines
@@ -1197,10 +1228,10 @@ export function postprocess(text: string, options?: PostProcessOptions): string 
       return ' ';
     })
     .replace(/\n{3,}/g, '\n\n')
-    .replace(/\.\s*\./g, '.')
+    .replace(/\.(?:[ \t]*\.)+/g, (m) => (m === '...' ? m : '.'))
     .replace(/,\s*,/g, ',')
     .replace(/\s+,/g, ',')
-    .replace(/\s{2,}/g, ' ')
+    .replace(/[ \t]{2,}/g, ' ')
     .trim();
 
   // Restore correct sentence-start capitalization as a final safety net.
@@ -1233,7 +1264,7 @@ function readabilityGuard(original: string, processed: string): string {
     safe = swapSynonyms(safe);
     safe = addTypographicVariation(safe);
     return safe
-      .replace(/\s{2,}/g, ' ')
+      .replace(/[ \t]{2,}/g, ' ')
       .replace(/\n{3,}/g, '\n\n')
       .trim();
   }

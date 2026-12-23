@@ -8,6 +8,7 @@ import { SAMPLE_AI_TEXT } from '@/lib/prompts';
 import { countWords } from '@/lib/storage';
 import { BASE_PATH } from '@/lib/base-path';
 import { FileDown } from 'lucide-react';
+import { detectDocument, DETECT_API_MAX_CHARS, type DocumentDetection, type ChunkVerdict } from '@/lib/chunked-detection';
 
 interface DetectorProps {
   showToast: (type: 'success' | 'error' | 'info' | 'warning', message: string) => void;
@@ -39,6 +40,11 @@ export default function Detector({ showToast }: DetectorProps) {
   const [fileName, setFileName] = useState('');
   const [analyzedText, setAnalyzedText] = useState('');
   const [exporting, setExporting] = useState<'pdf' | 'doc' | null>(null);
+  // Document-level result: the text scored section by section.
+  const [docResult, setDocResult] = useState<DocumentDetection | null>(null);
+  const [onlyFlagged, setOnlyFlagged] = useState(false);
+  // Informational note (not an error), e.g. why the hosted check was skipped.
+  const [notice, setNotice] = useState<string | null>(null);
 
   const handleExport = async (kind: 'pdf' | 'doc') => {
     if (!heuristic || !analyzedText) return;
@@ -81,7 +87,9 @@ export default function Detector({ showToast }: DetectorProps) {
       setFileName(data.name || file.name);
       setHeuristic(null);
       setMl(null);
+      setDocResult(null);
       setError(null);
+      setNotice(null);
       showToast('success', `Loaded ${data.name || file.name} (${countWords(data.text)} words). Click Analyze.`);
     } catch (err: unknown) {
       showToast('error', err instanceof Error ? err.message : 'Failed to upload file');
@@ -92,88 +100,101 @@ export default function Detector({ showToast }: DetectorProps) {
   };
 
   const handleDetect = async () => {
-    if (!text.trim()) { showToast('warning', 'Enter text to analyze.'); return; }
+    const input = text;
+    if (!input.trim()) { showToast('warning', 'Enter text to analyze.'); return; }
     setLoading(true);
     setError(null);
+    setNotice(null);
     setMl(null);
     setHeuristic(null);
+    setDocResult(null);
 
-    // Fire the real ML detector first (the user-visible primary verdict).
-    try {
-      const r = await fetch(`${BASE_PATH}/api/detect`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text }),
-      });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const json = await r.json();
-      if (!json?.success) throw new Error(json?.error || 'Detection failed');
-      const d = json.data;
-      // Rudra (hosted RoBERTa) — primary path. Source flag is the authoritative
-      // signal; the aiProbability/humanProbability fields may or may not be set
-      // depending on the route version, so fall back to `score` if needed.
-      if (d?.source === 'rudra') {
-        const aiP = typeof d.aiProbability === 'number' ? d.aiProbability : d.score;
-        const humanP = typeof d.humanProbability === 'number' ? d.humanProbability : (1 - aiP);
-        setMl({
-          label: d.verdict === 'generated' || d.label === 'ai' || aiP >= 0.5 ? 'ai' : 'human',
-          aiProbability: aiP,
-          humanProbability: humanP,
-          model: d.model || 'fakespot-ai/roberta-base-ai-text-detection-v1',
-          elapsedMs: d.elapsedMs || 0,
-          source: 'rudra',
-          verdict: d.verdict,
+    // The hosted check accepts at most DETECT_API_MAX_CHARS characters (GPTZero
+    // and similar APIs cap each request too). Longer documents are scored
+    // locally, section by section, instead of failing with HTTP 400.
+    if (input.length > DETECT_API_MAX_CHARS) {
+      setNotice(`Long document (${input.length.toLocaleString()} characters): the hosted check takes up to ${DETECT_API_MAX_CHARS.toLocaleString()} characters, so this result comes from the built-in detector, scored section by section.`);
+    } else {
+      try {
+        const r = await fetch(`${BASE_PATH}/api/detect`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: input }),
         });
-      } else if (d?.source === 'gptzero') {
-        setMl({
-          label: (d.score ?? 0) >= 0.5 ? 'ai' : 'human',
-          aiProbability: d.score ?? 0,
-          humanProbability: 1 - (d.score ?? 0),
-          model: 'GPTZero',
-          elapsedMs: 0,
-          source: 'gptzero',
-          verdict: d.verdict,
-        });
-      } else if (typeof d?.score === 'number') {
-        // Server-side local heuristic fallback — Rudra was unreachable.
-        setMl({
-          label: d.score >= 0.5 ? 'ai' : 'human',
-          aiProbability: d.score,
-          humanProbability: 1 - d.score,
-          model: 'local heuristic (server-side fallback)',
-          elapsedMs: 0,
-          source: 'fallback',
-          verdict: d.verdict,
-        });
-        setError('Hosted RoBERTa detector is not set up on this server, so the result below comes from the built-in local analysis.');
+        const json = await r.json().catch(() => null);
+        if (!r.ok || !json?.success) throw new Error(json?.error?.message || (typeof json?.error === 'string' ? json.error : '') || `HTTP ${r.status}`);
+        const d = json.data;
+        // Rudra (hosted) — source flag is authoritative; probability fields may
+        // be missing, so fall back to `score`.
+        if (d?.source === 'rudra') {
+          const aiP = typeof d.aiProbability === 'number' ? d.aiProbability : d.score;
+          const humanP = typeof d.humanProbability === 'number' ? d.humanProbability : (1 - aiP);
+          setMl({
+            label: d.verdict === 'generated' || d.label === 'ai' || aiP >= 0.5 ? 'ai' : 'human',
+            aiProbability: aiP,
+            humanProbability: humanP,
+            model: d.model || 'fakespot-ai/roberta-base-ai-text-detection-v1',
+            elapsedMs: d.elapsedMs || 0,
+            source: 'rudra',
+            verdict: d.verdict,
+          });
+        } else if (d?.source === 'gptzero') {
+          setMl({
+            label: (d.score ?? 0) >= 0.5 ? 'ai' : 'human',
+            aiProbability: d.score ?? 0,
+            humanProbability: 1 - (d.score ?? 0),
+            model: 'GPTZero',
+            elapsedMs: 0,
+            source: 'gptzero',
+            verdict: d.verdict,
+          });
+        } else if (typeof d?.score === 'number') {
+          // No external detector configured: the server ran the same local
+          // detector, so it is not shown as a separate verdict card.
+          setMl({
+            label: d.score >= 0.5 ? 'ai' : 'human',
+            aiProbability: d.score,
+            humanProbability: 1 - d.score,
+            model: 'local detector (server-side fallback)',
+            elapsedMs: 0,
+            source: 'fallback',
+            verdict: d.verdict,
+          });
+          setNotice('No external detector is set up on this server, so the result below comes from the built-in local detector.');
+        }
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : 'Detection request failed');
       }
-    } catch (err: any) {
-      setError(err?.message || 'Detection request failed');
     }
 
-    // Run the local heuristic in parallel — useful as supplementary metrics
-    // (perplexity, burstiness, readability) even after the ML verdict is in.
+    // Local analysis: section-by-section document score (headline) plus the
+    // whole-text heuristic (metrics, readability, per-sentence view).
     setTimeout(() => {
       try {
-        const d = detectAI(text);
-        setHeuristic(d);
-        setAnalyzedText(text);
-      } catch {}
+        const doc = detectDocument(input);
+        setDocResult(doc);
+        setHeuristic(detectAI(input));
+        setAnalyzedText(input);
+        showToast('info', `Analysis complete: ${Math.round(doc.aiShare * 100)}% of the document is likely AI.`);
+      } catch {
+        showToast('error', 'Local analysis failed');
+      }
       setLoading(false);
-      showToast('info', ml ? `ML verdict: ${ml.label === 'human' ? 'Likely Human' : 'Likely AI'}` : 'Analysis complete');
-    }, 200);
+    }, 50);
   };
 
   // ML verdict drives the headline score; heuristic drives the secondary metrics.
-  const _headlineScore = ml ? Math.round(ml.humanProbability * 100) : (heuristic ? heuristic.score : 0);
-  const scoreColor = ml
-    ? (ml.label === 'human' ? 'text-green-400' : 'text-red-400')
+  // External detector verdict only (the server fallback is the same local detector).
+  const extMl = ml && ml.source !== 'fallback' ? ml : null;
+  const _headlineScore = extMl ? Math.round(extMl.humanProbability * 100) : (heuristic ? heuristic.score : 0);
+  const scoreColor = extMl
+    ? (extMl.label === 'human' ? 'text-green-400' : 'text-red-400')
     : (heuristic ? getScoreColor(heuristic.score) : 'text-dark-400');
-  const verdictLabel = ml
-    ? (ml.label === 'human' ? 'Likely Human (ML verdict)' : 'Likely AI (ML verdict)')
+  const verdictLabel = extMl
+    ? (extMl.label === 'human' ? 'Likely Human (ML verdict)' : 'Likely AI (ML verdict)')
     : (heuristic ? (heuristic.overallVerdict === 'human' ? 'Likely Human Patterns' : heuristic.overallVerdict === 'ai' ? 'Likely AI Patterns' : 'Mixed — Uncertain') : '');
-  const verdictIcon = ml
-    ? (ml.label === 'human' ? CheckCircle : HelpCircle)
+  const verdictIcon = extMl
+    ? (extMl.label === 'human' ? CheckCircle : HelpCircle)
     : (heuristic?.overallVerdict === 'human' ? CheckCircle : heuristic?.overallVerdict === 'ai' ? HelpCircle : CheckCircle);
   const readLabel = heuristic ? getReadabilityLabel(heuristic.readability.fleschReadingEase) : null;
 
@@ -198,7 +219,7 @@ export default function Detector({ showToast }: DetectorProps) {
         <div className="flex items-center justify-between mb-2">
           <label className="text-sm font-medium text-dark-300">Text to Analyze</label>
           <div className="flex items-center gap-3">
-            {text && <button onClick={() => { setText(''); setFileName(''); setHeuristic(null); setMl(null); setError(null); }} className="text-xs text-dark-500 hover:text-dark-300">Clear</button>}
+            {text && <button onClick={() => { setText(''); setFileName(''); setHeuristic(null); setMl(null); setDocResult(null); setError(null); setNotice(null); }} className="text-xs text-dark-500 hover:text-dark-300">Clear</button>}
             <button onClick={() => fileInputRef.current?.click()} disabled={fileUploading}
               className="flex items-center gap-1 px-2 py-1 rounded text-xs bg-dark-800 hover:bg-dark-700 text-dark-400 hover:text-white transition-colors disabled:opacity-50">
               <Upload className="w-3 h-3" /> {fileUploading ? 'Loading...' : 'Upload Word / PDF'}
@@ -234,7 +255,15 @@ export default function Detector({ showToast }: DetectorProps) {
         </div>
       )}
 
-      {ml && (
+      {notice && (
+        <div className="bg-dark-800/50 border border-dark-700/50 rounded-xl p-4">
+          <p className="text-sm text-dark-300">{notice}</p>
+        </div>
+      )}
+
+      {docResult && <DocumentPanel doc={docResult} onlyFlagged={onlyFlagged} setOnlyFlagged={setOnlyFlagged} />}
+
+      {ml && ml.source !== 'fallback' && (
         <div className="bg-gradient-to-br from-dark-800/80 to-dark-900/80 border border-accent-500/30 rounded-xl p-6">
           <div className="flex items-center justify-between mb-4">
             <h3 className="text-lg font-medium text-white flex items-center gap-2">
@@ -397,6 +426,69 @@ export default function Detector({ showToast }: DetectorProps) {
             </div>
           </div>
         </>
+      )}
+    </div>
+  );
+}
+
+const CHUNK_STYLE: Record<ChunkVerdict, string> = {
+  ai: 'bg-red-500/20 border-red-500/50',
+  mixed: 'bg-yellow-500/20 border-yellow-500/50',
+  human: 'bg-green-500/10 border-green-500/30',
+  skipped: 'bg-dark-800/40 border-dark-700/50 opacity-60',
+};
+const CHUNK_LABEL: Record<ChunkVerdict, string> = {
+  ai: 'Likely AI', mixed: 'Mixed', human: 'Likely human', skipped: 'Not scored',
+};
+
+function DocumentPanel({ doc, onlyFlagged, setOnlyFlagged }: {
+  doc: DocumentDetection;
+  onlyFlagged: boolean;
+  setOnlyFlagged: (v: boolean) => void;
+}) {
+  const ai = Math.round(doc.aiShare * 100);
+  const mixed = Math.round(doc.mixedShare * 100);
+  const human = Math.max(0, 100 - ai - mixed);
+  const scored = doc.chunks.filter(c => c.verdict !== 'skipped');
+  const flagged = doc.chunks.filter(c => c.verdict === 'ai' || c.verdict === 'mixed');
+  const shown = onlyFlagged ? flagged : doc.chunks;
+  return (
+    <div className="bg-gradient-to-br from-dark-800/80 to-dark-900/80 border border-accent-500/30 rounded-xl p-6 space-y-4">
+      <div className="text-center">
+        <div className={`text-6xl font-bold mb-2 ${ai >= 50 ? 'text-red-400' : ai >= 20 ? 'text-yellow-400' : 'text-green-400'}`}>{ai}%</div>
+        <div className="text-sm text-dark-300">of the document is likely AI</div>
+        <div className="text-xs text-dark-500 mt-1">
+          {mixed}% mixed / uncertain · average AI probability {Math.round(doc.aiProbability * 100)}% · {scored.length} section{scored.length === 1 ? '' : 's'} scored ({doc.scoredWords.toLocaleString()} words)
+        </div>
+      </div>
+      <div className="h-3 bg-dark-700 rounded-full overflow-hidden flex">
+        <div className="h-full bg-red-500" style={{ width: `${ai}%` }} />
+        <div className="h-full bg-yellow-500" style={{ width: `${mixed}%` }} />
+        <div className="h-full bg-green-500/70" style={{ width: `${human}%` }} />
+      </div>
+      {doc.chunks.length > 1 && (
+        <div>
+          <div className="flex items-center justify-between mb-2">
+            <h3 className="text-sm font-medium text-white">Sections ({flagged.length} flagged of {doc.chunks.length})</h3>
+            <label className="flex items-center gap-2 text-xs text-dark-400 cursor-pointer">
+              <input type="checkbox" checked={onlyFlagged} onChange={e => setOnlyFlagged(e.target.checked)} /> Show flagged only
+            </label>
+          </div>
+          <div className="space-y-2 max-h-[32rem] overflow-y-auto pr-1">
+            {shown.length === 0 && <p className="text-xs text-dark-500">No sections were flagged.</p>}
+            {shown.map(c => (
+              <div key={c.index} className={`p-3 rounded-lg border ${CHUNK_STYLE[c.verdict]}`}>
+                <div className="flex items-center justify-between gap-2 mb-1 text-xs">
+                  <span className="text-dark-400">Section {c.index + 1} · {c.wordCount} words</span>
+                  <span className="font-medium text-dark-200">
+                    {CHUNK_LABEL[c.verdict]}{c.verdict !== 'skipped' && ` · ${Math.round(c.aiProbability * 100)}% AI`}
+                  </span>
+                </div>
+                <p className="text-sm text-dark-200 whitespace-pre-wrap line-clamp-6">{c.text}</p>
+              </div>
+            ))}
+          </div>
+        </div>
       )}
     </div>
   );

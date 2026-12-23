@@ -13,6 +13,7 @@
 // inside one paragraph (e.g. a single bold word) cannot survive a rewrite.
 
 import JSZip from 'jszip';
+import { splitIntoSentences } from './text-utils';
 
 const W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const XML_NS = 'http://www.w3.org/XML/1998/namespace';
@@ -237,6 +238,11 @@ function similarity(a: Set<string>, b: Set<string>): number {
 export function alignParagraphs(original: string[], humanized: string): { texts: string[]; matched: number } {
   const out = humanized.split(/\n\s*\n/).map(cleanOutputParagraph).filter(Boolean);
   if (out.length === original.length) return { texts: out, matched: out.length };
+  // Fewer output paragraphs than originals: the model merged (or dropped)
+  // paragraphs, often returning the whole document as one block. Matching
+  // whole paragraphs would then pour everything into a single original
+  // paragraph and leave the rest unchanged, so align sentence by sentence.
+  if (out.length < original.length) return alignBySentence(original, humanized);
 
   const A = original.map(words);
   const B = out.map(words);
@@ -273,6 +279,58 @@ export function alignParagraphs(original: string[], humanized: string): { texts:
     if (target < 0) target = lastOrig;
     if (target >= 0) texts[target] = `${texts[target]} ${out[j]}`;
   }
+  return { texts, matched };
+}
+
+/**
+ * Split the humanized text into sentences and give each one, in order, to
+ * the original paragraph it overlaps most. Paragraphs that receive no
+ * sentence keep their original text.
+ */
+function alignBySentence(original: string[], humanized: string): { texts: string[]; matched: number } {
+  const sentences = humanized
+    .split(/\n+/)
+    .map(cleanOutputParagraph)
+    .filter(Boolean)
+    .flatMap((line) => splitIntoSentences(line).map((s) => s.trim()).filter(Boolean));
+  const n = original.length;
+  const m = sentences.length;
+  if (!m || !n) return { texts: original.slice(), matched: 0 };
+
+  const A = original.map(words);
+  const B = sentences.map(words);
+  const STAY = 0.05; // small preference for keeping a sentence with the previous one's paragraph
+
+  // f[j][i]: best total similarity with sentence j assigned to paragraph i,
+  // assignments non-decreasing in i. back[j][i]: paragraph of sentence j-1.
+  const f: number[][] = Array.from({ length: m }, () => new Array(n).fill(-Infinity));
+  const back: number[][] = Array.from({ length: m }, () => new Array(n).fill(-1));
+  for (let i = 0; i < n; i++) f[0][i] = similarity(B[0], A[i]);
+  for (let j = 1; j < m; j++) {
+    let bestPrev = -Infinity;
+    let bestPrevIdx = -1;
+    for (let i = 0; i < n; i++) {
+      if (f[j - 1][i] > bestPrev) { bestPrev = f[j - 1][i]; bestPrevIdx = i; }
+      const stay = f[j - 1][i] + STAY;
+      const [prevScore, prevIdx] = stay >= bestPrev ? [stay, i] : [bestPrev, bestPrevIdx];
+      f[j][i] = similarity(B[j], A[i]) + prevScore;
+      back[j][i] = prevIdx;
+    }
+  }
+
+  let i = 0;
+  for (let k = 1; k < n; k++) if (f[m - 1][k] > f[m - 1][i]) i = k;
+  const assigned: number[] = new Array(m);
+  for (let j = m - 1; j >= 0; j--) { assigned[j] = i; i = back[j][i]; }
+
+  const groups: string[][] = Array.from({ length: n }, () => []);
+  sentences.forEach((s, j) => groups[assigned[j]].push(s));
+  let matched = 0;
+  const texts = original.map((orig, k) => {
+    if (!groups[k].length) return orig;
+    matched++;
+    return groups[k].join(' ');
+  });
   return { texts, matched };
 }
 

@@ -47,7 +47,7 @@
     "test:unit": "vitest run",
     "test": "npm run test:unit && npm run test:roadmap && npm run test:v1-forwarding && npm run test:security && npm run test:inversion && npm run test:cli",
     "bench:detector": "tsx scripts/detector-bench/run.ts",
-    "bench:detector:build": "node scripts/detector-bench/build-testset.mjs",
+    "bench:detector:build": "node scripts/detector-bench/build-testset.mjs && tsx scripts/detector-bench/build-humanized.ts",
     "bench:detector:train": "tsx scripts/detector-bench/train.ts"
   },
   "dependencies": {

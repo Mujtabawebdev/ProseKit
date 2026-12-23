@@ -1,5 +1,6 @@
 import { detectAI } from './detector';
 import { applyHumanizeTransforms } from './humanize-transforms';
+import { splitAtSafeConjunction } from './safe-split';
 
 // Conservative AI-phrase replacements for the offline re-humanize fallback.
 // Each maps to a clean, grammatical replacement (never an empty string, which
@@ -89,12 +90,9 @@ function capitalizeStart(s: string): string {
 function splitLongSentence(sentence: string): string {
   const words = sentence.trim().split(/\s+/).filter(Boolean);
   if (words.length <= 28) return sentence;
-  const joined = sentence.trim();
-  const match = joined.match(/^(.{60,}?)[,;]\s+(and|but|while|whereas|which|so|because|therefore)\s+(.{20,})$/i);
-  if (!match) return sentence;
-  const first = match[1].replace(/[,;:]$/, '').trim();
-  const tail = match[3].trim();
-  return `${first}. ${capitalizeStart(tail)}`;
+  // The old split dropped the connective (", because X" -> ". X", ", which
+  // handles X" -> ". Handles X"), losing meaning and leaving fragments.
+  return splitAtSafeConjunction(sentence, { minHeadChars: 60, minTailChars: 20 });
 }
 
 export function localRehumanizeSentence(sentence: string, _index = 0, opts?: { style?: string }): string {

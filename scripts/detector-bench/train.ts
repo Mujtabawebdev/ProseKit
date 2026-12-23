@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { detectAIHeuristic } from '../../lib/detector';
 import { extractFeatures, FEATURE_NAMES } from '../../lib/detector-features';
+import { humanizeOffline, pickVariant } from './humanize-offline';
 
 const ROOT = path.resolve(__dirname, '../..');
 const PAIRS = path.join(ROOT, 'training/pairs.jsonl');
@@ -16,6 +17,10 @@ const OUT = path.join(ROOT, 'lib/detector-calibration.json');
 
 const argIdx = process.argv.indexOf('--per-source');
 const PER_SOURCE = argIdx > -1 ? Number(process.argv[argIdx + 1]) : 900;
+const hIdx = process.argv.indexOf('--humanized-per-source');
+// Humanized-AI training texts per source (0 = off, the shipped model). 150 was
+// tried and rejected: no catch-rate gain, more false positives on human text.
+const HUMANIZED_PER_SOURCE = hIdx > -1 ? Number(process.argv[hIdx + 1]) : 0;
 
 type Row = { id: string; ai: string; human: string };
 const words = (s: string) => s.trim().split(/\s+/).length;
@@ -37,8 +42,9 @@ function featurize(text: string): number[] {
 
 const sigmoid = (z: number) => 1 / (1 + Math.exp(-z));
 
-function fit(X: number[][], y: number[], lambda: number, epochs = 400, lr = 0.1) {
+function fit(X: number[][], y: number[], lambda: number, epochs = 400, lr = 0.1, wt?: number[]) {
   const n = X.length, k = X[0].length;
+  const norm = wt ? wt.reduce((a, b) => a + b, 0) : n;
   const w = new Array(k).fill(0);
   let b = 0;
   for (let e = 0; e < epochs; e++) {
@@ -47,12 +53,12 @@ function fit(X: number[][], y: number[], lambda: number, epochs = 400, lr = 0.1)
     for (let i = 0; i < n; i++) {
       let z = b;
       for (let j = 0; j < k; j++) z += w[j] * X[i][j];
-      const err = sigmoid(z) - y[i];
+      const err = (sigmoid(z) - y[i]) * (wt ? wt[i] : 1);
       for (let j = 0; j < k; j++) gw[j] += err * X[i][j];
       gb += err;
     }
-    for (let j = 0; j < k; j++) w[j] -= lr * (gw[j] / n + lambda * w[j]);
-    b -= lr * (gb / n);
+    for (let j = 0; j < k; j++) w[j] -= lr * (gw[j] / norm + lambda * w[j]);
+    b -= lr * (gb / norm);
   }
   return { w, b };
 }
@@ -79,21 +85,36 @@ function main() {
   }
 
   const rand = rng(7);
-  const picked: { text: string; y: number; pair: string }[] = [];
+  const picked: { text: string; y: number; pair: string; w: number }[] = [];
+  let hIndex = 0;
   for (const [src, list] of Object.entries(bySource).sort()) {
     const s = [...list];
     for (let i = s.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [s[i], s[j]] = [s[j], s[i]]; }
     const take = s.slice(0, PER_SOURCE);
     for (const r of take) {
-      picked.push({ text: r.human, y: 0, pair: r.id });
-      picked.push({ text: r.ai, y: 1, pair: r.id });
+      picked.push({ text: r.human, y: 0, pair: r.id, w: 1 });
+      picked.push({ text: r.ai, y: 1, pair: r.id, w: 1 });
     }
-    console.log(`${src.padEnd(9)} ${take.length} pairs`);
+    // Humanized AI (ProseKit's own offline humanizer layers on training AI
+    // texts). Balanced with human texts: from spare pairs when the source has
+    // them (the pair's human text is added too), otherwise from pairs already
+    // picked, whose human text then gets double weight.
+    const spare = s.slice(PER_SOURCE);
+    const hRows = (spare.length >= HUMANIZED_PER_SOURCE ? spare : take).slice(0, HUMANIZED_PER_SOURCE);
+    for (const r of hRows) {
+      const { pipeline, style } = pickVariant(hIndex);
+      picked.push({ text: humanizeOffline(r.ai, pipeline, 50_000 + hIndex, style), y: 1, pair: r.id, w: 1 });
+      hIndex++;
+      if (spare.length >= HUMANIZED_PER_SOURCE) picked.push({ text: r.human, y: 0, pair: r.id, w: 1 });
+      else picked.find(p => p.pair === r.id && p.y === 0)!.w += 1;
+    }
+    console.log(`${src.padEnd(9)} ${take.length} pairs + ${hRows.length} humanized (${spare.length >= HUMANIZED_PER_SOURCE ? 'spare pairs' : 'reweighted humans'})`);
   }
 
   console.log(`Extracting features from ${picked.length} texts...`);
   const Xraw = picked.map(p => featurize(p.text));
   const y = picked.map(p => p.y);
+  const wts = picked.map(p => p.w);
 
   const k = FEATURE_NAMES.length;
   const mean = new Array(k).fill(0), std = new Array(k).fill(0);
@@ -112,7 +133,7 @@ function main() {
     for (let f = 0; f < 5; f++) {
       const tr = picked.map((p, i) => (fold.get(p.pair) !== f ? i : -1)).filter(i => i >= 0);
       const te = picked.map((p, i) => (fold.get(p.pair) === f ? i : -1)).filter(i => i >= 0);
-      const m = fit(tr.map(i => X[i]), tr.map(i => y[i]), lambda, 250);
+      const m = fit(tr.map(i => X[i]), tr.map(i => y[i]), lambda, 250, 0.1, tr.map(i => wts[i]));
       for (const i of te) { preds.push(predict(m, X[i])); ys.push(y[i]); }
     }
     const a = auc(preds, ys);
@@ -120,7 +141,7 @@ function main() {
     if (a > best.auc) best = { lambda, auc: a };
   }
 
-  const model = fit(X, y, best.lambda, 600);
+  const model = fit(X, y, best.lambda, 600, 0.1, wts);
   const trainAcc = X.filter((x, i) => (predict(model, x) >= 0.5 ? 1 : 0) === y[i]).length / X.length;
   console.log(`\nChosen lambda ${best.lambda} (CV AUC ${best.auc.toFixed(3)}), train accuracy ${(trainAcc * 100).toFixed(1)}%`);
 
@@ -132,6 +153,7 @@ function main() {
     note: 'Generated by scripts/detector-bench/train.ts. Do not edit by hand.',
     trainedAt: new Date().toISOString(),
     samples: picked.length,
+    humanizedPerSource: HUMANIZED_PER_SOURCE,
     cvAuc: Math.round(best.auc * 1000) / 1000,
     lambda: best.lambda,
     features: FEATURE_NAMES,

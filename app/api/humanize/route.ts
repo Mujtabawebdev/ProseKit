@@ -362,8 +362,8 @@ export async function POST(request: NextRequest) {
       finalText = currentText;
     } else if (isProAcademic) {
       // The inversion engine already de-clichés and grammar-gates its output
-      // internally. scrubAIText's de-pronoun transforms and intensity
-      // rewrites would re-mangle academic register on top of a clean result.
+      // internally. scrubAIText's cliché swaps and intensity rewrites would
+      // re-mangle academic register on top of a clean result.
       finalText = currentText;
     } else {
       const guard = applyRewriteRegressionGuard({
