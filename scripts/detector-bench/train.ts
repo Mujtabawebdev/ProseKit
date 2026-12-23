@@ -9,6 +9,7 @@ import path from 'node:path';
 import { detectAIHeuristic } from '../../lib/detector';
 import { extractFeatures, FEATURE_NAMES } from '../../lib/detector-features';
 import { humanizeOffline, pickVariant } from './humanize-offline';
+import { readGeminiCache } from './humanize-gemini';
 
 const ROOT = path.resolve(__dirname, '../..');
 const PAIRS = path.join(ROOT, 'training/pairs.jsonl');
@@ -21,6 +22,12 @@ const hIdx = process.argv.indexOf('--humanized-per-source');
 // Humanized-AI training texts per source (0 = off, the shipped model). 150 was
 // tried and rejected: no catch-rate gain, more false positives on human text.
 const HUMANIZED_PER_SOURCE = hIdx > -1 ? Number(process.argv[hIdx + 1]) : 0;
+// Gemini-humanized training texts from humanize-gemini.ts are used by default
+// (the shipped model); --no-gemini leaves them out.
+// They are few next to ~4,400 plain texts, so each counts GEMINI_WEIGHT times.
+const USE_GEMINI = !process.argv.includes('--no-gemini');
+const gwIdx = process.argv.indexOf('--gemini-weight');
+const GEMINI_WEIGHT = gwIdx > -1 ? Number(process.argv[gwIdx + 1]) : 3;
 
 type Row = { id: string; ai: string; human: string };
 const words = (s: string) => s.trim().split(/\s+/).length;
@@ -109,6 +116,24 @@ function main() {
       else picked.find(p => p.pair === r.id && p.y === 0)!.w += 1;
     }
     console.log(`${src.padEnd(9)} ${take.length} pairs + ${hRows.length} humanized (${spare.length >= HUMANIZED_PER_SOURCE ? 'spare pairs' : 'reweighted humans'})`);
+  }
+
+  // Gemini-humanized AI texts (humanize-gemini.ts, training split only),
+  // balanced with the same pair's human text: added if the pair is not in the
+  // sample yet, otherwise that human text gets one more unit of weight.
+  if (USE_GEMINI) {
+    const byId = new Map(rows.map(r => [r.id, r]));
+    let added = 0;
+    for (const g of readGeminiCache().filter(r => r.split === 'train')) {
+      const pair = byId.get(g.id);
+      if (!pair || testIds.has(g.id)) continue;
+      picked.push({ text: g.text, y: 1, pair: g.id, w: GEMINI_WEIGHT });
+      const human = picked.find(p => p.pair === g.id && p.y === 0);
+      if (human) human.w += GEMINI_WEIGHT;
+      else picked.push({ text: pair.human, y: 0, pair: g.id, w: GEMINI_WEIGHT });
+      added++;
+    }
+    console.log(`gemini    ${added} Gemini-humanized AI texts (weight ${GEMINI_WEIGHT})`);
   }
 
   console.log(`Extracting features from ${picked.length} texts...`);

@@ -1540,6 +1540,24 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
                   <Shield className="w-3.5 h-3.5" /> Copyleaks
                 </a>
               </div>
+
+              {/* Hand off to another humanizer — no API exists, so copy + open */}
+              <div className="flex items-center gap-2 flex-wrap text-xs">
+                <span className="text-dark-500">Try another humanizer:</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    // Open first (inside the click) so popup blockers allow it.
+                    window.open('https://cleverhumanizer.ai/', '_blank', 'noopener,noreferrer');
+                    navigator.clipboard.writeText(inputText)
+                      .then(() => showToast('info', 'Original text copied: paste it into Clever AI Humanizer.'))
+                      .catch(() => showToast('warning', 'Could not copy automatically; copy your text manually.'));
+                  }}
+                  title="Copies your original text and opens Clever AI Humanizer in a new tab"
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium bg-dark-700/60 text-dark-200 hover:text-white hover:bg-dark-700 border border-dark-600/50 transition-colors">
+                  <Copy className="w-3.5 h-3.5" /> Clever AI Humanizer
+                </button>
+              </div>
             </div>
           </div>
         )}
